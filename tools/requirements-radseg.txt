@@ -1,0 +1,6 @@
+# Additional export-only packages for tools/export_radseg.py, on top of requirements.txt.
+timm==1.0.31
+einops==0.8.2
+open_clip_torch==4.2.2
+segment-anything==1.0
+pillow==13.0.0

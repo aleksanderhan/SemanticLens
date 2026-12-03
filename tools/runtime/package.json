@@ -1,0 +1,4 @@
+{
+  "name": "semanticlens-browser-runtime", "private": true,
+  "dependencies": { "onnxruntime-web": "1.23.2", "@huggingface/transformers": "3.7.2" }
+}
