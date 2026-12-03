@@ -120,6 +120,8 @@ npm run build
 
 ## Credits and licences
 
+The code in this repository is under the [MIT licence](LICENSE). The models it downloads have their own licences:
+
 - [RADSeg](https://github.com/RADSeg-OVSS/RADSeg) by Alama et al., MIT.
 - [C-RADIO](https://github.com/NVlabs/RADIO) by NVIDIA, NVIDIA Open Model License.
 - [SigLIP 2](https://huggingface.co/google/siglip2-so400m-patch16-naflex) by Google, Apache-2.0.
