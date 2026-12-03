@@ -273,7 +273,7 @@ self.onmessage = (event: MessageEvent<Command>) => {
                 throw new Error('Index this image before searching.');
             processingGeneration = g;
             const started = performance.now();
-            const result = m.type === 'queryText' ? await search.text(m.text) : await search.region(m.rect);
+            const result = m.type === 'queryText' ? await search.text(m.text, m.selection) : await search.region(m.rect);
             if (g !== generation || q !== queryId) {
                 result.gpuScores.destroy();
                 return;

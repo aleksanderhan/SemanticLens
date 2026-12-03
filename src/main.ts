@@ -3,6 +3,17 @@ import type { Command, Event, Candidate, Mode } from './shared/protocol';
 import type { Rect } from './shared/geometry';
 import { DEFAULT_ENCODER, ENCODERS, SITE_BASE, isEncoderId, type EncoderId } from './shared/config';
 import { ViewportInput } from './ui/viewport-input';
+/** Search expression examples for the Operators tab. */
+const OPERATORS = [
+    ['building AND solar panel', 'both match'],
+    ['pool OR pond', 'either matches'],
+    ['vegetation NOT grass', 'first, where the second does not match'],
+    ['pool NEAR building', 'first, close to the second'],
+    ['pool NEAR/200 building', 'the same, within 200 px'],
+    ['window INSIDE building', 'first, only on the second'],
+    ['road EXCLUDE car', 'first, with the second cut out'],
+    ['selection AND red', 'like the box you Shift-dragged'],
+];
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
   <header class="topbar">
     <a class="brand" href="${SITE_BASE}" aria-label="SemanticLens home"><span class="brand-mark">◈</span> Semantic<span>Lens</span><span class="prototype">PROTOTYPE</span></a>
@@ -23,7 +34,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       </div>
     </section>
     <aside>
-      <section class="search-panel"><div class="section-title"><h2>Search</h2><span class="small-tag">ENCODE ONCE</span></div><div class="tabs" role="group" aria-label="Search mode"><button id="text-tab" class="active" aria-pressed="true">Text</button><button id="region-tab" aria-pressed="false">Reference region</button></div><p id="search-help" class="muted">Describe what you want to find. Search becomes available after indexing.</p><button id="find-similar" class="wide" hidden disabled>Find similar regions</button><p id="selection-info" class="muted" hidden></p></section>
+      <section class="search-panel"><div class="section-title"><h2>Search</h2><span class="small-tag">ENCODE ONCE</span></div><div class="tabs" role="group" aria-label="Search mode"><button id="text-tab" class="active" aria-pressed="true">Text</button><button id="region-tab" aria-pressed="false">Reference region</button><button id="help-tab" aria-pressed="false">Operators</button></div><p id="search-help" class="muted">Describe what you want to find. Search becomes available after indexing.</p><button id="find-similar" class="wide" hidden disabled>Find similar regions</button><p id="selection-info" class="muted" hidden></p><div id="expression-help" hidden><p class="muted">Combine terms with upper-case operators. Click an example to run it.</p><dl>${OPERATORS.map(([example, meaning]) => `<dt><button type="button" class="example">${example}</button></dt><dd>${meaning}</dd>`).join('')}</dl><p class="muted">Brackets group terms. Quote a phrase to use an operator word literally. Results combine similarity scores, so they are not strict logic.</p></div></section>
       <section class="overlay-panel"><div class="section-title"><h2>Relevance</h2><span id="query-time" class="muted">—</span></div>
         <label class="slider-label" for="threshold">Score threshold <output id="threshold-value">0.50</output></label><input id="threshold" type="range" min="-1" max="1" step="0.01" value="0.5"><div class="range-labels"><span>Broader</span><span>Stricter</span></div>
         <label class="slider-label opacity-label" for="opacity">Overlay opacity <output id="opacity-value">55%</output></label><input id="opacity" type="range" min="0" max="1" step="0.01" value="0.55">
@@ -36,7 +47,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
   <footer><div><span id="gpu-dot" class="status-dot"></span><span id="hardware">Checking WebGPU</span><span class="footer-divider">/</span><span id="encoder-name">FP16</span></div><span id="status" role="status">Starting engine…</span><span class="privacy">Local processing · No uploads</span></footer>`;
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const worker = new Worker(new URL('./engine/worker.ts', import.meta.url), { type: 'module' });
-let generation = 0, requestId = 0, queryId = 0, ready = false, hardwareReady = false, mode: 'text' | 'region' = 'text', rect: Rect | undefined;
+let generation = 0, requestId = 0, queryId = 0, ready = false, hardwareReady = false, mode: 'text' | 'region' = 'text', help = false, rect: Rect | undefined;
 let thresholds = { text: .5, region: .5 }, candidateList: Candidate[] = [], shown = 0, queryTimer: ReturnType<typeof setTimeout>;
 let currentName = '', errorCode = '';
 /** The open image, as it can be opened again with another encoder. */
@@ -90,25 +101,32 @@ document.addEventListener('dragleave', () => { if (--dropDepth <= 0) {
 document.addEventListener('drop', e => { e.preventDefault(); dropDepth = 0; el('drop-zone').hidden = true; if (e.dataTransfer?.files[0])
     openImage(e.dataTransfer.files[0]); });
 function submit() { clearTimeout(queryTimer); if (!ready || !query.value.trim())
-    return; setMode('text'); status('Searching…'); post({ type: 'queryText', text: query.value, generation, requestId: ++requestId, queryId: ++queryId }); }
+    return; setMode('text'); status('Searching…'); post({ type: 'queryText', text: query.value, selection: rect, generation, requestId: ++requestId, queryId: ++queryId }); }
 el('search-form').onsubmit = e => { e.preventDefault(); submit(); };
 query.oninput = () => { clearTimeout(queryTimer); queryTimer = setTimeout(submit, 250); };
 function setMode(value: 'text' | 'region') {
     mode = value;
     input.selecting = value === 'region';
     viewport.classList.toggle('selecting', input.selecting);
-    for (const [id, active] of [['text-tab', value === 'text'], ['region-tab', value === 'region'], ['pan', value === 'text'], ['region', value === 'region']] as const) {
+    for (const [id, active] of [['text-tab', !help && value === 'text'], ['region-tab', !help && value === 'region'], ['help-tab', help], ['pan', value === 'text'], ['region', value === 'region']] as const) {
         el(id).classList.toggle('active', active);
         el(id).setAttribute('aria-pressed', String(active));
     }
-    el('find-similar').hidden = value !== 'region';
-    el('search-help').textContent = value === 'text' ? 'Describe what you want to find. Each query searches the existing semantic field.' : 'Drag a tight rectangle over a visual example, then find similar regions in this image.';
+    el('find-similar').hidden = help || value !== 'region';
+    el('search-help').hidden = help;
+    el('expression-help').hidden = !help;
+    el('search-help').textContent = value === 'text' ? 'Describe what you want to find. Terms can be combined: see Operators.' : 'Drag a tight rectangle over a visual example, then find similar regions in this image.';
     el<HTMLInputElement>('threshold').value = String(thresholds[value]);
     el('threshold-value').textContent = thresholds[value].toFixed(2);
     overlay();
 }
-el('text-tab').onclick = el('pan').onclick = () => setMode('text');
-el('region-tab').onclick = el('region').onclick = () => setMode('region');
+el('pan').onclick = () => setMode('text');
+el('region').onclick = () => setMode('region');
+el('text-tab').onclick = () => { help = false; setMode('text'); };
+el('region-tab').onclick = () => { help = false; setMode('region'); };
+el('help-tab').onclick = () => { help = true; setMode(mode); };
+for (const example of document.querySelectorAll<HTMLButtonElement>('#expression-help .example'))
+    example.onclick = () => { query.value = example.textContent!; query.focus(); submit(); };
 el('find-similar').onclick = () => { if (ready && rect) {
     status('Searching reference…');
     post({ type: 'queryRegion', rect, generation, requestId: ++requestId, queryId: ++queryId });

@@ -4,10 +4,19 @@ import { buffer, dispatch, pipeline, readBuffer, uniform } from '../gpu';
 import { halves, toHalf } from '../models/validate';
 import { clampRect, samSize, type Rect } from '../../shared/geometry';
 import type { ScoreGrid } from './candidates';
+import { evaluate, parse, terms, type Term } from './expression';
 import similarity from '../shaders/similarity.wgsl?raw';
 import reference from '../shaders/reference.wgsl?raw';
 import normalize from '../shaders/query-normalize.wgsl?raw';
 const PATCH = 16, MASK = 256;
+/** One term's 0-1 score map over the image. */
+interface Layer {
+    scores: Float32Array;
+    grid: ScoreGrid;
+    /** Absent when every cell is valid. */
+    valid?: Uint8Array;
+    truncated: boolean;
+}
 interface Region {
     cells: number[];
     peak: number;
@@ -19,10 +28,8 @@ interface Region {
 }
 export class Search {
     scores: GPUBuffer;
-    private cache = new Map<string, {
-        vector: Float32Array;
-        truncated: boolean;
-    }>();
+    /** Finished score maps of recent terms, so compound queries reuse them. */
+    private cache = new Map<string, Layer>();
     private kernels!: GPUComputePipeline[];
     private query: GPUBuffer;
     /** The field's own cells: 16 px squares. Region queries are scored here. */
@@ -73,24 +80,42 @@ export class Search {
             throw new Error('Query has a zero or non-finite feature vector. Try a different phrase.');
         return { vector: sum.map(v => v / norm), truncated };
     }
-    async text(text: string) {
-        text = text.trim();
-        if (!text)
+    /** A search expression: terms are scored one by one, then combined cell by cell. */
+    async text(text: string, selection?: Rect) {
+        const expression = parse(text);
+        if (!expression)
             throw new Error('Enter a search phrase.');
-        let entry = this.cache.get(text);
-        this.cache.delete(text);
-        entry ??= await this.embed(text);
-        this.cache.set(text, entry);
-        if (this.cache.size > 32)
+        const layers = new Map<Term, Layer>();
+        for (const term of terms(expression)) {
+            if (term.type === 'selection' && !selection)
+                throw new Error('"selection" refers to a box on the image. Shift-drag one first.');
+            layers.set(term, term.type === 'selection' ? await this.reference(selection!) : await this.phrase(term.text));
+        }
+        const all = [...layers.values()], { grid, valid } = all[0];
+        const scores = evaluate(expression, t => layers.get(t)!.scores, grid, .1 * Math.max(this.field.width, this.field.height));
+        return { ...this.publish(scores, grid, valid), warning: all.some(l => l.truncated) ? 'Phrase truncated to 64 tokens.' : undefined };
+    }
+    /** The cached score map for `key`, or a new one once `load` has written the query vector. */
+    private async layer(key: string, load: () => Promise<boolean>) {
+        let entry = this.cache.get(key);
+        this.cache.delete(key);
+        entry ??= { truncated: await load(), ...await this.score() };
+        this.cache.set(key, entry);
+        if (this.cache.size > 24)
             this.cache.delete(this.cache.keys().next().value!);
-        const q = new Float32Array(this.D + 1);
-        q.set(entry.vector);
-        q[this.D] = 1;
-        this.device.queue.writeBuffer(this.query, 0, q);
-        return { ...await this.rank(), warning: entry.truncated ? 'Phrase truncated to 64 tokens.' : undefined };
+        return entry;
+    }
+    private phrase(text: string) {
+        return this.layer(`text ${text}`, async () => {
+            const entry = await this.embed(text), q = new Float32Array(this.D + 1);
+            q.set(entry.vector);
+            q[this.D] = 1;
+            this.device.queue.writeBuffer(this.query, 0, q);
+            return entry.truncated;
+        });
     }
     /** Score every cell against the query vector, relative to this image, and refine the regions. */
-    private async rank() {
+    private async score() {
         const cosine = await this.collect(this.dispatchScores(), this.lattice);
         cosine.gpuScores.destroy();
         // A cosine in this field only means something relative to the rest of the
@@ -106,7 +131,7 @@ export class Search {
         const mean = sum / Math.max(1, count), deviation = Math.sqrt(Math.max(squares / Math.max(1, count) - mean * mean, 1e-12));
         const coarse = scores.map((s, i) => valid[i] ? 1 / (1 + Math.exp(-slope * ((s - mean) / deviation - center))) : 0);
         const refined = this.field.sam ? await this.refine(coarse, this.field.sam) : undefined;
-        return this.publish(refined ?? coarse, refined ? this.fine : this.lattice, refined ? undefined : valid);
+        return refined ? { scores: refined, grid: this.fine } : { scores: coarse, grid: this.lattice, valid };
     }
     /** Field cells bilinearly resampled at the centres of the fine grid. */
     private upsample(cells: Float32Array) {
@@ -224,27 +249,34 @@ export class Search {
         return { scores, valid, gpuScores, grid, range: [min, max] as [number, number] };
     }
     async region(rect: Rect) {
+        const { scores, grid, valid } = await this.reference(rect);
+        return this.publish(scores, grid, valid);
+    }
+    /** Similarity to the mean feature of the field cells under a box. */
+    private reference(rect: Rect) {
         const r = clampRect(rect, this.field.width, this.field.height);
         if (r.x0 === r.x1 || r.y0 === r.y1)
             throw new Error('Draw a rectangle over part of the image.');
-        this.device.queue.writeBuffer(this.query, 0, new Float32Array(this.D + 1));
-        for (const c of this.field.chunks) {
-            if ((c.x + c.width) * PATCH <= r.x0 || c.x * PATCH >= r.x1 || (c.y + c.height) * PATCH <= r.y0 || c.y * PATCH >= r.y1)
-                continue;
-            const u = uniform(this.device, [c.x, c.y, c.width, c.height, r.x0, r.y0, r.x1, r.y1, this.field.width, this.field.height, 0, 0], true);
+        return this.layer(`box ${r.x0} ${r.y0} ${r.x1} ${r.y1}`, async () => {
+            this.device.queue.writeBuffer(this.query, 0, new Float32Array(this.D + 1));
+            for (const c of this.field.chunks) {
+                if ((c.x + c.width) * PATCH <= r.x0 || c.x * PATCH >= r.x1 || (c.y + c.height) * PATCH <= r.y0 || c.y * PATCH >= r.y1)
+                    continue;
+                const u = uniform(this.device, [c.x, c.y, c.width, c.height, r.x0, r.y0, r.x1, r.y1, this.field.width, this.field.height, 0, 0], true);
+                const e = this.device.createCommandEncoder();
+                dispatch(this.device, e, this.kernels[1], [c.features, c.valid, this.query, u], this.D / 128);
+                this.device.queue.submit([e.finish()]);
+                u.destroy();
+            }
+            // Region queries pool on the GPU, so the vector is normalized and checked there.
             const e = this.device.createCommandEncoder();
-            dispatch(this.device, e, this.kernels[1], [c.features, c.valid, this.query, u], this.D / 128);
+            dispatch(this.device, e, this.kernels[2], [this.query], 1);
             this.device.queue.submit([e.finish()]);
-            u.destroy();
-        }
-        // Region queries pool on the GPU, so the vector is normalized and checked there.
-        const e = this.device.createCommandEncoder();
-        dispatch(this.device, e, this.kernels[2], [this.query], 1);
-        this.device.queue.submit([e.finish()]);
-        const validQuery = new Float32Array(await readBuffer(this.device, this.query, 4, this.D * 4))[0];
-        if (validQuery !== 1)
-            throw new Error('Query has a zero or non-finite feature vector. Try a different reference region.');
-        return this.rank();
+            const validQuery = new Float32Array(await readBuffer(this.device, this.query, 4, this.D * 4))[0];
+            if (validQuery !== 1)
+                throw new Error('Query has a zero or non-finite feature vector. Try a different reference region.');
+            return false;
+        });
     }
     private dispatchScores() {
         const gpuScores = buffer(this.device, this.field.gridWidth * this.field.gridHeight * 8, 'pending score grid');

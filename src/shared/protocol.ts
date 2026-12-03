@@ -58,6 +58,8 @@ export type Command = {
 } | {
     type: 'queryText';
     text: string;
+    /** The box the `selection` term refers to, if one is drawn. */
+    selection?: Rect;
     generation: number;
     requestId: number;
     queryId: number;

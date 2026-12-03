@@ -10,6 +10,7 @@
 
 - **Text search:** type “pool”, “chip” or “road” and get a heatmap and a list of matching regions.
 - **Reference search:** Shift-drag a box around an example and find similar regions in the same image.
+- **Compound queries:** combine terms with operators, for example `building AND solar panel` or `pool NEAR building` (see [Query operators](#query-operators)).
 - **Encode once:** an image is indexed one time (about 20–30 s for a 1920×1440 photo on a recent GPU); each search afterwards takes about a second or less. Indexes are saved in the browser, so reopening an image is instant.
 - **Two encoders**, switchable under *Local storage & setup*:
 
@@ -55,6 +56,22 @@ SemanticLens follows [RADSeg+](https://radseg-ovss.github.io), a training-free r
 1. **Query.** A phrase is encoded with the SigLIP 2 text model (averaged over nine prompt templates). A reference region is the mean of the field cells under the box.
 2. **Score.** Each cell's similarity to the query becomes a 0–1 score relative to the rest of the image.
 3. **Masks.** Each group of matching cells prompts the SAM mask decoder with a point, a box and the coarse map. A confident mask replaces the coarse group, giving pixel-accurate edges.
+
+### Query operators
+
+Every term gets its own 0–1 score map from the stored field, and operators combine the maps cell by cell. The encoder never runs again, and a term's map is cached, so trying another combination of the same terms takes a few milliseconds.
+
+| Query | Result |
+|---|---|
+| `a AND b` | the lower of the two scores |
+| `a OR b` | the higher of the two scores |
+| `NOT a`, `a NOT b` | inverted score; `a NOT b` means `a AND NOT b` |
+| `a NEAR b`, `a NEAR/200 b` | `a` within a distance of a `b` match: 200 px here, 10% of the longer image side by default |
+| `a INSIDE b` | `a` only where `b` matches |
+| `a EXCLUDE b` | `a` with the `b` matches cut out |
+| `selection`, `similar_to(selection)` | similarity to the box you Shift-dragged |
+
+Operators are upper case, so `salt and pepper` is one phrase; quote a phrase to use an operator word literally. `NOT` binds tightest, then `NEAR`, `INSIDE` and `EXCLUDE`, then `AND`, then `OR`; brackets group. A "match" is a score of 0.5 or more. These combine similarity scores and are not logical judgements about the scene: `NOT car` highlights whatever looks least like a car.
 
 All graphs are FP16 ONNX, run by ONNX Runtime Web on WebGPU with CPU fallback disabled. One worker owns the GPU device, the model sessions, the renderer and the IndexedDB cache.
 
@@ -103,7 +120,7 @@ To use your own copy, set the repository variable `MODEL_BASE` to that repositor
 ## Development
 
 ```sh
-npm test              # geometry, candidates, scheduler
+npm test              # geometry, candidates, query expressions, scheduler
 npm run test:runtime  # vendored runtime files are served unchanged
 npm run test:export   # exporter tests; skipped without the Python environment
 npm run build
