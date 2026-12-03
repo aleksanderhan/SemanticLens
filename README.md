@@ -1,5 +1,7 @@
 # SemanticLens prototype
 
+![Searching an aerial photo for “pool”, “tennis”, “road” and “trees”](docs/demo.gif)
+
 Native TypeScript + WebGPU implementation of [the specification](SemanticLens-SPEC.md). Images and queries stay in the browser. There is no inference server.
 
 **Status:** the full flow runs in the browser: model parity gate, indexing, text search, reference-region search and cached reopen. It has been run in Firefox 148 with WebGPU on an NVIDIA GPU under Linux, and nowhere else. Generated model assets are not tracked in Git. The UI does not generate substitute results when assets are absent.
