@@ -97,7 +97,7 @@ async function open(file: Blob, name: string, g: number, batchSize: number, enco
         // One encoder's sessions at a time: release the previous model set first.
         await model?.dispose();
         model = undefined;
-        model = createEncoder(device, loaded.manifest, message => send({ type: 'modelProgress', generation: processingGeneration, message }));
+        model = createEncoder(device, loaded.manifest, (message, fraction) => send({ type: 'modelProgress', generation: processingGeneration, message, fraction }));
         manifestHash = loaded.hash;
     }
     const key = `${activeHash}:${manifestHash}:${INDEX_REVISION}:${width}x${height}:black-srgb`;
@@ -128,7 +128,7 @@ async function open(file: Blob, name: string, g: number, batchSize: number, enco
     }
     if (!cached) {
         if ((validated.get(manifestHash) ?? 0) < batchSize) {
-            await validateModel(device, model, batchSize, message => send({ type: 'modelProgress', generation: g, message }), () => g !== generation || aborted || lost);
+            await validateModel(device, model, batchSize, (message, fraction) => send({ type: 'modelProgress', generation: g, message, fraction }), () => g !== generation || aborted || lost);
             validated.set(manifestHash, batchSize);
             assertCurrent(g);
         }

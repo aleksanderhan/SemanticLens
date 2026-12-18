@@ -224,6 +224,10 @@ worker.onmessage = (e: MessageEvent<Event>) => {
             break;
         case 'modelProgress':
             el('progress-text').textContent = m.message;
+            if (m.fraction === undefined)
+                el<HTMLProgressElement>('progress-bar').removeAttribute('value');
+            else
+                el<HTMLProgressElement>('progress-bar').value = m.fraction;
             status(m.message);
             break;
         case 'indexProgress':

@@ -105,6 +105,8 @@ export type Event = {
     type: 'modelProgress';
     generation: number;
     message: string;
+    /** Share of the current download, 0-1; absent for stages without a measure. */
+    fraction?: number;
 } | {
     type: 'indexProgress';
     generation: number;

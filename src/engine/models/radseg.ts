@@ -1,4 +1,4 @@
-import { artifact, tableRows, type GraphKind, type Manifest } from './manifest';
+import { artifact, tableRows, type GraphKind, type Manifest, type Progress } from './manifest';
 import type { Encoder, Feed } from './encoder';
 import { SITE_BASE } from '../../shared/config';
 export interface DeviceTensor {
@@ -92,7 +92,7 @@ export class Model implements Encoder {
     private tokenizer?: Promise<Tokenizer>;
     private rows = new Map<number, Uint16Array>();
     private tokens?: GPUBuffer;
-    constructor(private device: GPUDevice, readonly manifest: Manifest, private progress: (message: string) => void) { }
+    constructor(private device: GPUDevice, readonly manifest: Manifest, private progress: Progress) { }
     async dispose() {
         for (const session of this.sessions.values())
             await (await session.catch(() => undefined))?.release();

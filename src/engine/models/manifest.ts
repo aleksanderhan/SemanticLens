@@ -121,7 +121,33 @@ export async function loadManifest(base: string): Promise<{
     m.base = base;
     return { manifest: m, hash: await sha256(data) };
 }
-export async function artifact(m: Manifest, path: string, progress: (message: string) => void): Promise<ArrayBuffer> {
+/** Reports a stage; `fraction` (0-1) is given while a download is under way. */
+export type Progress = (message: string, fraction?: number) => void;
+/** Reads a response body of a known size, reporting as it arrives. */
+async function download(response: Response, size: number, report: (received: number) => void) {
+    const reader = response.body?.getReader();
+    if (!reader)
+        return response.arrayBuffer();
+    const bytes = new Uint8Array(size);
+    let received = 0, shown = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done)
+            break;
+        if (received + value.length > size) {
+            await reader.cancel();
+            return new ArrayBuffer(0);
+        }
+        bytes.set(value, received);
+        received += value.length;
+        if (performance.now() - shown > 100) {
+            shown = performance.now();
+            report(received);
+        }
+    }
+    return received === size ? bytes.buffer : new ArrayBuffer(0);
+}
+export async function artifact(m: Manifest, path: string, progress: Progress): Promise<ArrayBuffer> {
     const a = m.artifacts.find(a => a.path === path);
     if (!a)
         throw new Error(`Artifact ${path} is absent from manifest.`);
@@ -135,13 +161,19 @@ export async function artifact(m: Manifest, path: string, progress: (message: st
     const key = new URL(`/__model_hash__/${a.sha256}`, location.origin).href;
     let response = await cache?.match(key);
     const cached = !!response;
-    if (!response)
+    const size = `${(a.bytes / 1024 ** 2).toFixed(1)} MiB`;
+    if (!response) {
+        progress(`Downloading model file ${path} · ${size} · kept in this browser afterwards`, 0);
         response = await fetch(m.base + path);
+    }
     if (!response.ok)
         throw new Error(`Missing model asset ${path}. Run tools/export_radseg.py first.`);
     // One artifact at a time. No full model/field copies retained in application state.
-    progress(`${cached ? 'Reading cached' : 'Loading'} ${path} · ${(a.bytes / 1024 ** 2).toFixed(1)} MiB`);
-    const bytes = await response.arrayBuffer();
+    if (cached)
+        progress(`Reading cached ${path} · ${size}`);
+    const bytes = cached ? await response.arrayBuffer() : await download(response, a.bytes, received => progress(`Downloading model file ${path} · ${(received / 1024 ** 2).toFixed(1)} of ${size} · kept in this browser afterwards`, received / a.bytes));
+    if (!cached)
+        progress(`Verifying ${path} · ${size}`);
     if (bytes.byteLength !== a.bytes || await sha256(bytes) !== a.sha256) {
         await cache?.delete(key);
         throw new Error(`Integrity check failed for ${path}. Regenerate the model assets.`);

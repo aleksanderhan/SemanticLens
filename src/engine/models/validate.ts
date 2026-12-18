@@ -1,5 +1,5 @@
 import { buffer, readBuffer } from '../gpu';
-import { artifact, GRAPHS, type GraphKind } from './manifest';
+import { artifact, GRAPHS, type GraphKind, type Progress } from './manifest';
 import type { Encoder, Feed } from './encoder';
 export function half(bits: number) {
     const sign = bits & 0x8000 ? -1 : 1, exp = (bits >>> 10) & 31, mantissa = bits & 1023;
@@ -35,7 +35,7 @@ function compare(kind: string, actual: ArrayBuffer, expected: ArrayBuffer, width
         throw new Error(`Model gate: browser/export parity failed for ${kind} (minimum cosine ${worst.toFixed(5)}, max error ${maxError.toFixed(5)} of ${scale.toFixed(2)}). Fix the FP16 graph/runtime integration.`);
 }
 /** One-time export parity and shared-device I/O gate for every graph; not image indexing. */
-export async function validateModel(device: GPUDevice, model: Encoder, maxBatch: number, progress: (message: string) => void, cancelled: () => boolean) {
+export async function validateModel(device: GPUDevice, model: Encoder, maxBatch: number, progress: Progress, cancelled: () => boolean) {
     const manifest = model.manifest;
     for (const kind of GRAPHS as GraphKind[]) {
         const spec = manifest.graphs[kind], batches = kind === 'vision' ? maxBatch : 1;

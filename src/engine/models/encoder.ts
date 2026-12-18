@@ -1,5 +1,5 @@
 import { ENCODERS, type EncoderId } from '../../shared/config';
-import { loadManifest, type GraphKind, type Manifest } from './manifest';
+import { loadManifest, type GraphKind, type Manifest, type Progress } from './manifest';
 import { Model } from './radseg';
 export type Feed = GPUBuffer | Float32Array;
 /**
@@ -22,7 +22,7 @@ export interface Encoder {
 export function describeEncoder(id: EncoderId) {
     return loadManifest(ENCODERS.find(e => e.id === id)!.base);
 }
-export function createEncoder(device: GPUDevice, manifest: Manifest, progress: (message: string) => void): Encoder {
+export function createEncoder(device: GPUDevice, manifest: Manifest, progress: Progress): Encoder {
     if (manifest.family === 'radseg')
         return new Model(device, manifest, progress);
     throw new Error(`No implementation for the “${manifest.family}” encoder family.`);
